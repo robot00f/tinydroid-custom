@@ -2,6 +2,36 @@
   <img src="assets/banner.svg" alt="Tinydroid: an entire Android emulator in 50 MB of RAM" width="100%">
 </p>
 
+> [!NOTE]
+> **Custom non-commercial fork of [zhinea/tinydroid](https://github.com/zhinea/tinydroid) (v0.11.5).**
+> All credit for Tinydroid belongs to The Tinydroid Authors. This repository stays under the original [PolyForm Noncommercial License 1.0.0](LICENSE) and keeps all required notices intact.
+
+## What's different in this fork
+
+This fork adds compatibility improvements in the Rust runtime (`core/src/`) for ARM64 Android apps that rely on runtime DEX decryption, self-unpacking native libraries, or aggressive background native threads, plus a GitHub Actions workflow to cross-compile the Windows `.exe` without a local Rust/Android toolchain:
+
+1. **Synthetic `libart.so` & `ClassLinker::DefineClass` HLE bridge** (`core/src/a64/hle.rs`, `elfw.rs`, `class.rs`, `dex.rs`, `loader.rs`, `facts.rs`)
+   - Exposes a synthetic `/system/lib64/libart.so` (and `/apex/com.android.art/lib64/libart.so`) with ELF section headers (`.text`, `.dynsym`, `.symtab`) and HLE stubs for `ClassLinker::DefineClass` / `LoadClass`.
+   - Maps `/data/user/` and `/data/data/` DEX files as writable (`PROT_READ | PROT_WRITE`) and skips premature background scanning so runtime DEX unpackers can decrypt methods in memory before verification.
+   - Synchronizes patched `libc.so` `.text` pages to preserve integrity checks.
+2. **Self-unpacking `.so` support in the ELF/JNI loader** (`core/src/a64/jni.rs`)
+   - Fixes `begin_of`, `section`, `needed`, and `lookup` to handle pre-relocated absolute addresses in `PT_DYNAMIC`, ignore secondary file mappings (`offset != 0`), and guard dynamic reads with `trap::catch`.
+   - Adds a `linker64` `dlsym` fallback (`dlsym_of`) for `JNI_OnLoad` and `Java_*` native methods when a library modifies its `soinfo` at runtime.
+3. **Background native thread `abort()` isolation** (`core/src/a64/proc.rs`)
+   - Isolates `abort()` calls from non-main background native pthreads (`native_thread`) by clearing `clear_tid` / `JNIEnv` and terminating only the worker thread instead of bringing down the entire app process.
+4. **Automated Windows build** (`.github/workflows/build-exe.yml`)
+   - Builds `own.zip` and cross-compiles `tinydroid-v0.11.5-custom.exe` (`x86_64-pc-windows-gnu` via `cargo zigbuild`) as a GitHub Actions artifact.
+
+### Tip for Full HD (1080p) landscape apps on Windows
+
+Download the official Tinydroid `v0.11.5` Windows ZIP from [upstream Releases](https://github.com/zhinea/tinydroid/releases), place `tinydroid-v0.11.5-custom.exe` next to the `image/` folder, and launch with:
+
+```bat
+tinydroid-v0.11.5-custom.exe --size 1080x1920 --dpi 320 --gl gpu --game
+```
+
+---
+
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-free%20for%20personal%20use-2747FF" alt="License: free for personal use"></a>
   <img src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20browser-2747FF" alt="Runs on Windows, Linux and in the browser">
