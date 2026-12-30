@@ -419,7 +419,7 @@ fn libc(r: &mut dyn Table) {
     r.f("strncmp", |_, c| { let (p, q, n) = (x!(c, 0), x!(c, 1), x!(c, 2)); if n != 0 { null(c, p)?; null(c, q)?; } unsafe { for i in 0..n { let (s, t) = (*((p + i) as usize as *const u8), *((q + i) as usize as *const u8)); if s != t || s == 0 { return Ok((s as i32 - t as i32) as u32 as u64); } } } Ok(0) });
     r.f("strchr", |_, c| { let (mut p, v) = (x!(c, 0), x!(c, 1) as u8); null(c, p)?; unsafe { loop { let s = *(p as usize as *const u8); if s == v { return Ok(p); } if s == 0 { return Ok(0); } p += 1; } } });
     r.f("strrchr", |_, c| { let (mut p, v) = (x!(c, 0), x!(c, 1) as u8); null(c, p)?; let mut l = 0; unsafe { loop { let s = *(p as usize as *const u8); if s == v { l = p; } if s == 0 { return Ok(l); } p += 1; } } });
-    r.f("malloc", |vm, c| { let n = x!(c, 0); vm.proc().allocs += 1; Ok(g_alloc(n, 16)) });
+    r.f("malloc", |vm, c| { let n = x!(c, 0); vm.proc().allocs += 1; Ok(g_alloc(if n >= 1 << 20 { n.saturating_add(128 << 10) } else { n }, 16)) });
     r.f("free", |_, c| { g_free(x!(c, 0)); Ok(0) });
     r.f("calloc", |_, c| { let n = x!(c, 0).saturating_mul(x!(c, 1)); if n > 1 << 38 { return Ok(0); } if n >= 1 << 16 { return Ok(g_alloc_zeroed(n)); } let p = g_alloc(n, 16); clean(p, n); Ok(p) });
     r.f("realloc", |_, c| Ok(re(x!(c, 0), x!(c, 1))));
