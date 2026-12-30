@@ -51,6 +51,7 @@ pub struct Proc {
     pub sigs: HashMap<u32, [u64; 4]>, pub sigret: u64, pub linker: (u64, u64),
     pub brk: u64,
     pub libs: Vec<(String, u64, u16)>, // opened libraries, where they are, and whose (realm.rs)
+    pub handles: Vec<(u64, u16)>,      // dlopen handles for dlsym fallback on self-unpacking libraries
     pub near: Vec<(u64, u16)>, // those that came with them
     pub fns: HashMap<String, u64>, // guest addresses looked up by name
     /// variables of the process, if somebody has changed them before there was native code
@@ -896,7 +897,20 @@ pub fn native_thread(vm: &mut Vm, _a: A) -> NRes {
     let id = vm.t().id;
     let c = vm.ctx().unwrap();
     if !c.started { c.started = true; c.frames.push(Frame { kind: FrameKind::Host(|_, _, _| Ok(0), vec![]), vmfp: vm.t().fp, sp: 0, lr: 0, locals: 1, saved: None, mask: c.sigmask, held: 0 }); }
-    let r = pump(vm, SLICE);
+    let mut r = pump(vm, SLICE);
+    if id != vm.main_tid && vm.proc().exe.is_empty() {
+        let aborted = match r {
+            Err(Trap::New("Ljava/lang/InternalError;", ref m)) => m.contains("abort()"),
+            Err(Trap::Exit(134)) => true,
+            _ => false,
+        };
+        if aborted {
+            let (cname, ctid) = (c.name.clone(), c.clear_tid);
+            vm.log(5, "native", &format!("background native thread {id} ({cname}) aborted; terminating thread only"));
+            if ctid != 0 { w32(ctid, 0); wake_futex(vm, ctid, 1); }
+            r = Ok(0);
+        }
+    }
     if r.is_ok() {
         let of = c.of;
         if of != 0 { super::signal::relieve(vm, of, id); }

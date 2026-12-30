@@ -444,57 +444,84 @@ pub fn functions(r: &mut dyn Table) {
 
 // ---- from Java to native ----
 fn mangle(s: &[u8], o: &mut String) { let t = String::from_utf8_lossy(s); for ch in t.encode_utf16() { match ch as u8 as char { _ if ch > 127 => o.push_str(&format!("_0{ch:04x}")), '/' => o.push('_'), '_' => o.push_str("_1"), ';' => o.push_str("_2"), '[' => o.push_str("_3"), c if c.is_ascii_alphanumeric() => o.push(c), _ => o.push_str(&format!("_0{ch:04x}")) } } }
+#[inline]
+fn rel(b: u64, v: u64) -> u64 { if v >= b || v >= 0x4000_0000 { v } else { b.wrapping_add(v) } }
 /// Where the dynamic section of a loaded library is, and what it says
 fn section(base: u64) -> u64 {
-    let (ph, n) = (base + r64(base + 32), unsafe { ((base + 56) as usize as *const u16).read_unaligned() } as u64);
-    (0..n).map(|i| ph + i * 56).filter(|p| r32(*p) == 2).last().map_or(0, |p| base + r64(p + 16))
+    if base == 0 { return 0; }
+    let (ph, n) = (base.wrapping_add(r64(base + 32)), (unsafe { ((base + 56) as usize as *const u16).read_unaligned() } as u64).min(64));
+    (0..n).map(|i| ph + i * 56).filter(|p| r32(*p) == 2).last().map_or(0, |p| rel(base, r64(p + 16)))
 }
 fn dynamic(base: u64) -> impl Iterator<Item = (u64, u64)> {
     let at = section(base);
-    (0..).map(move |i| if at == 0 { (0, 0) } else { (r64(at + i * 16), r64(at + i * 16 + 8)) }).take_while(|x| x.0 != 0)
+    (0..128).map(move |i| if at == 0 { (0, 0) } else { (r64(at + i * 16), r64(at + i * 16 + 8)) }).take_while(|x| x.0 != 0)
 }
 /// This library, and those of the app that it needs, and those that these need
 fn needed(vm: &mut Vm, base: u64, realm: u16) -> Vec<u64> {
-    let names = |b: u64, tag: u64| -> Vec<String> { let s = dynamic(b).find(|x| x.0 == 5).map_or(0, |x| x.1); dynamic(b).filter(|x| x.0 == tag).map(|x| unsafe { cstr(b + s + x.1) }).collect() };
-    let maps = &vm.proc().maps;
-    // (files without code are not even looked at: a database may have become shorter than what is mapped of it)
-    let code = |b: u64, f: &str| maps.iter().any(|m| m.2 == f && m.4 & 4 != 0 && m.0 >= b);
-    // somebody may look at such a file without loading it: then its dynamic section is not where it says
-    let loaded = |b: u64, f: &str| { let d = section(b); maps.iter().any(|m| m.2 == f && m.4 & 1 != 0 && m.0 <= d && d < m.1) };
-    let there: Vec<(String, u64)> = maps.iter().filter(|m| m.5 == realm && m.2.starts_with("/data/") && m.4 & 1 != 0 && code(m.0, &m.2) && r32(m.0) == 0x464c_457f && loaded(m.0, &m.2))
-        .map(|m| (names(m.0, 14).pop().unwrap_or_else(|| m.2.rsplit('/').next().unwrap_or("").to_string()), m.0)).collect();
-    let (mut l, mut i) = (vec![base], 0);
-    while i < l.len() { for n in names(l[i], 1) { if let Some(x) = there.iter().find(|x| x.0 == n) { if !l.contains(&x.1) { l.push(x.1); } } } i += 1; }
-    l
+    let maps = vm.proc().maps.clone();
+    super::trap::catch(|| {
+        let names = |b: u64, tag: u64| -> Vec<String> {
+            let s = dynamic(b).find(|x| x.0 == 5).map_or(0, |x| rel(b, x.1));
+            if s == 0 { return vec![]; }
+            dynamic(b).filter(|x| x.0 == tag).map(|x| unsafe { cstr(s.wrapping_add(x.1)) }).collect()
+        };
+        // (files without code are not even looked at: a database may have become shorter than what is mapped of it)
+        let code = |b: u64, f: &str| maps.iter().any(|m| m.2 == f && m.4 & 4 != 0 && m.0 >= b);
+        // somebody may look at such a file without loading it: then its dynamic section is not where it says
+        let loaded = |b: u64, f: &str| { let d = section(b); maps.iter().any(|m| m.2 == f && m.4 & 1 != 0 && m.0 <= d && d < m.1) };
+        let there: Vec<(String, u64)> = maps.iter().filter(|m| m.5 == realm && m.2.starts_with("/data/") && (m.3 == 0 || m.2.ends_with(".apk")) && m.4 & 1 != 0 && code(m.0, &m.2) && r32(m.0) == 0x464c_457f && loaded(m.0, &m.2))
+            .map(|m| (names(m.0, 14).pop().unwrap_or_else(|| m.2.rsplit('/').next().unwrap_or("").to_string()), m.0)).collect();
+        let (mut l, mut i) = (vec![base], 0);
+        while i < l.len() { for n in names(l[i], 1) { if let Some(x) = there.iter().find(|x| x.0 == n) { if !l.contains(&x.1) { l.push(x.1); } } } i += 1; }
+        l
+    }).unwrap_or_else(|| vec![base])
 }
 /// Find a symbol in a loaded library by reading its dynamic section.
 pub fn lookup(base: u64, name: &str) -> Option<u64> {
-    let r16 = |p: u64| unsafe { (p as usize as *const u16).read_unaligned() };
-    let (mut sym, mut strs, mut gnu, mut sysv) = (0, 0, 0, 0);
-    for (t, v) in dynamic(base) { match t { 5 => strs = base + v, 6 => sym = base + v, 0x6fff_fef5 => gnu = base + v, 4 => sysv = base + v, _ => {} } }
-    let eq = |i: u64| -> Option<u64> { let e = sym + i * 24; if r16(e + 6) == 0 { return None; } let mut q = strs + r32(e) as u64; for b in name.bytes().chain(std::iter::once(0)) { if unsafe { *(q as usize as *const u8) } != b { return None; } q += 1; } Some(base + r64(e + 8)) };
-    if gnu != 0 {
-        let h = name.bytes().fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(c as u32));
-        let (nb, off, bl, sh) = (r32(gnu), r32(gnu + 4), r32(gnu + 8), r32(gnu + 12) & 31);
-        if nb == 0 || bl == 0 { return None; }
-        let bloom = gnu + 16;
-        let w = r64(bloom + (h / 64 % bl) as u64 * 8);
-        if w >> (h % 64) & 1 == 0 || w >> ((h >> sh) % 64) & 1 == 0 { return None; }
-        let bk = bloom + bl as u64 * 8;
-        let ch = bk + nb as u64 * 4;
-        let mut i = r32(bk + (h % nb) as u64 * 4);
-        if i < off { return None; }
-        loop { let x = r32(ch + (i - off) as u64 * 4); if x | 1 == h | 1 { if let Some(a) = eq(i as u64) { return Some(a); } } if x & 1 != 0 { return None; } i += 1; }
-    }
-    if sysv != 0 {
-        let mut h = 0u32;
-        for c in name.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h ^= g >> 24; h &= !g; }
-        let nb = r32(sysv);
-        if nb == 0 { return None; }
-        let mut i = r32(sysv + 8 + (h % nb) as u64 * 4);
-        while i != 0 { if let Some(a) = eq(i as u64) { return Some(a); } i = r32(sysv + 8 + nb as u64 * 4 + i as u64 * 4); }
-    }
-    None
+    if base == 0 { return None; }
+    super::trap::catch(|| {
+        let r16 = |p: u64| unsafe { (p as usize as *const u16).read_unaligned() };
+        let (mut sym, mut strs, mut gnu, mut sysv) = (0, 0, 0, 0);
+        for (t, v) in dynamic(base) { match t { 5 => strs = rel(base, v), 6 => sym = rel(base, v), 0x6fff_fef5 => gnu = rel(base, v), 4 => sysv = rel(base, v), _ => {} } }
+        if sym == 0 || strs == 0 { return None; }
+        let eq = |i: u64| -> Option<u64> { let e = sym + i * 24; if r16(e + 6) == 0 { return None; } let mut q = strs.wrapping_add(r32(e) as u64); for b in name.bytes().chain(std::iter::once(0)) { if unsafe { *(q as usize as *const u8) } != b { return None; } q += 1; } Some(base.wrapping_add(r64(e + 8))) };
+        if gnu != 0 {
+            let h = name.bytes().fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(c as u32));
+            let (nb, off, bl, sh) = (r32(gnu), r32(gnu + 4), r32(gnu + 8), r32(gnu + 12) & 31);
+            if nb == 0 || bl == 0 { return None; }
+            let bloom = gnu + 16;
+            let w = r64(bloom + (h / 64 % bl) as u64 * 8);
+            if w >> (h % 64) & 1 == 0 || w >> ((h >> sh) % 64) & 1 == 0 { return None; }
+            let bk = bloom + bl as u64 * 8;
+            let ch = bk + nb as u64 * 4;
+            let mut i = r32(bk + (h % nb) as u64 * 4);
+            if i < off { return None; }
+            loop { let x = r32(ch + (i - off) as u64 * 4); if x | 1 == h | 1 { if let Some(a) = eq(i as u64) { return Some(a); } } if x & 1 != 0 { return None; } i += 1; }
+        }
+        if sysv != 0 {
+            let mut h = 0u32;
+            for c in name.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h ^= g >> 24; h &= !g; }
+            let nb = r32(sysv);
+            if nb == 0 { return None; }
+            let mut i = r32(sysv + 8 + (h % nb) as u64 * 4);
+            let mut steps = 0u32;
+            while i != 0 && steps < 65536 { if let Some(a) = eq(i as u64) { return Some(a); } i = r32(sysv + 8 + nb as u64 * 4 + i as u64 * 4); steps += 1; }
+        }
+        None
+    }).flatten()
+}
+fn dlsym_of(vm: &mut Vm, h: u64, name: &str) -> Option<u64> {
+    if h == 0 { return None; }
+    let b = vm.proc().maps.iter().filter(|m| m.2.ends_with("/libdl.so")).map(|m| m.0).min()?;
+    let f = lookup(b, "dlsym")?;
+    let p = g_alloc(name.len() as u64 + 1, 16);
+    if p == 0 { return None; }
+    text(p, name);
+    let saved = vm.ctx().map(|c| (c.cpu.clone(), c.due.take(), c.again));
+    let r = super::proc::ask(vm, f, &[h, p]).ok().filter(|v| *v != 0);
+    if let (Some((cpu, due, again)), Some(c)) = (saved, vm.ctx()) { c.cpu = cpu; c.due = due; c.again = again; }
+    g_free(p);
+    r
 }
 /// A native method of an app class. None: nobody implements it.
 pub fn call_native(vm: &mut Vm, m: MethodId, a: A) -> Option<NRes> {
@@ -513,8 +540,14 @@ pub fn call_native(vm: &mut Vm, m: MethodId, a: A) -> Option<NRes> {
             let d = vm.mdesc(m);
             mangle(&d[1..d.iter().position(|c| *c == b')').unwrap()], &mut l);
             // (those of the system are the same for all)
-            let (p, realm) = (vm.proc(), if k.loader() == 0 { 0 } else { vm.t().realm });
-            let f = p.libs.iter().rev().filter(|x| x.2 == realm).map(|x| x.1).chain(p.near.iter().filter(|x| x.1 == realm).map(|x| x.0)).find_map(|b| lookup(b, &n).or_else(|| lookup(b, &l)))?;
+            let realm = if k.loader() == 0 { 0 } else { vm.t().realm };
+            let f = {
+                let p = vm.proc();
+                p.libs.iter().rev().filter(|x| x.2 == realm).map(|x| x.1).chain(p.near.iter().filter(|x| x.1 == realm).map(|x| x.0)).find_map(|b| lookup(b, &n).or_else(|| lookup(b, &l)))
+            }.or_else(|| {
+                let hs: Vec<u64> = vm.proc().handles.iter().rev().filter(|x| x.1 == realm).map(|x| x.0).collect();
+                hs.into_iter().find_map(|h| dlsym_of(vm, h, &n).or_else(|| dlsym_of(vm, h, &l)))
+            })?;
             let f = f | reflect::critical(vm, m) as u64;
             vm.proc().natives.insert(m, f);
             f
@@ -623,7 +656,8 @@ fn begin_of(vm: &mut Vm, path: &str, realm: u16) -> u64 {
         }
         None => (path, None),
     };
-    vm.proc().maps.iter().filter(|m| m.2 == file && off.map_or(true, |o| m.3 == o)).min_by_key(|m| (m.5 != realm, m.0)).map_or(0, |m| m.0)
+    let want = off.unwrap_or(0);
+    vm.proc().maps.iter().filter(|m| m.2 == file && m.3 == want).min_by_key(|m| (m.5 != realm, m.0)).map_or(0, |m| m.0)
 }
 fn lookup_dl(vm: &mut Vm) -> Option<(u64, u64)> {
     let b = vm.proc().maps.iter().filter(|m| m.2.ends_with("/libdl.so")).map(|m| m.0).min()?;
@@ -633,6 +667,7 @@ fn opened(vm: &mut Vm, h: u64, st: &[u64]) -> NRes {
     let (path, realm) = (unsafe { cstr(st[2] + EXT) }, st[4] as u16);
     g_free(st[2]);
     if h == 0 { return super::proc::call(vm, st[3], &[], |vm, e, _| { let s = unsafe { cstr(e) }; vm.log(5, "native", &format!("dlopen failed: {s}")); Ok(vm.str_new(&s) as u64) }, &[0]); }
+    vm.proc().handles.push((h, realm));
     let base = begin_of(vm, &path, realm);
     if base == 0 { vm.log(5, "native", &format!("{path} was loaded, but nobody knows where to")); return Ok(0); }
     vm.proc().libs.push((path, base, realm));
@@ -640,7 +675,7 @@ fn opened(vm: &mut Vm, h: u64, st: &[u64]) -> NRes {
     let all = needed(vm, base, realm);
     let near = &mut vm.proc().near;
     for b in &all[1..] { if !near.contains(&(*b, realm)) { near.push((*b, realm)); } }
-    match all.iter().find_map(|b| lookup(*b, "JNI_OnLoad")) {
+    match all.iter().find_map(|b| lookup(*b, "JNI_OnLoad")).or_else(|| dlsym_of(vm, h, "JNI_OnLoad")) {
         Some(f) => { let j = vm.proc().jvm; super::proc::call(vm, f, &[j, 0], |vm, v, _| {
             let c = vm.ctx().unwrap();
             if c.exc != 0 { let e = std::mem::take(&mut c.exc); return Err(Trap::Throw(e)); }
