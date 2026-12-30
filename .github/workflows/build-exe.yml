@@ -1,0 +1,77 @@
+name: build-exe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Android tools & image
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/tinydroid-tools
+            image
+          key: tinydroid-tools-${{ hashFiles('tools/dev/setup.sh', 'tools/mkimage.py') }}
+
+      - name: Cache Cargo & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/zig
+            target
+          key: cargo-win-${{ hashFiles('Cargo.lock', 'tools/dev/zig.txt') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-win-${{ hashFiles('Cargo.lock', 'tools/dev/zig.txt') }}-
+
+      - name: Install system packages & Zig toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang lld openjdk-17-jdk-headless e2fsprogs zip unzip python3-venv
+          rustup target add x86_64-pc-windows-gnu
+          if [ ! -x ~/zig/bin/cargo-zigbuild ]; then
+            python3 -m venv ~/zig
+            ~/zig/bin/pip install --quiet --require-hashes -r tools/dev/zig.txt
+          fi
+          echo "$HOME/zig/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Android tools & build own.zip (tinydroid.dex + home.apk)
+        run: |
+          if [ ! -d ~/tinydroid-tools/android-15 ] || [ ! -d image/system ]; then
+            bash tools/dev/setup.sh -y
+          fi
+          bash tools/dev/java.sh
+          rm -rf target/own target/own.zip
+          I18N=apex/com.android.i18n/etc/icu
+          mkdir -p target/own/system/framework target/own/system/app target/own/$I18N
+          cp target/tinydroid.dex target/own/system/framework/
+          cp target/home.apk target/own/system/app/
+          cp java/icu/translit66l.dat target/own/$I18N/
+          (cd target/own && zip -q -9 -r ../own.zip system/framework/tinydroid.dex system/app/home.apk $I18N/translit66l.dat)
+
+      - name: Build tinydroid-custom.exe (x86_64-pc-windows-gnu)
+        run: |
+          unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS
+          export TINYDROID_OWN="$PWD/target/own.zip"
+          cargo zigbuild --release -p tinydroid --no-default-features --target x86_64-pc-windows-gnu
+          python3 -c 'import sys, struct; b = open(sys.argv[1], "rb").read(4096); o = struct.unpack_from("<I", b, 60)[0] + 24; n = struct.unpack_from("<Q", b, o + 72)[0]; n == 16 << 20 or sys.exit(f"the main thread has a stack of {n} bytes: the flags of .cargo/config.toml are missing")' target/x86_64-pc-windows-gnu/release/tinydroid.exe
+          cp target/x86_64-pc-windows-gnu/release/tinydroid.exe target/tinydroid-v0.11.5-custom.exe
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinydroid-windows-exe
+          path: target/tinydroid-v0.11.5-custom.exe
+          if-no-files-found: error
+          retention-days: 14

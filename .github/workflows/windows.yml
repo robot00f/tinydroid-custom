@@ -1,0 +1,37 @@
+# Tries the Windows package of a release on a real Windows, with the check that is in the package (tinydroid.exe --check): when the repository is opened to the public, by hand, and before
+# release.yml publishes something.
+name: windows
+on:
+  public:
+  workflow_dispatch: { inputs: { tag: { description: 'Which release? Empty for the newest one', type: string } } }
+  workflow_call: { inputs: { tag: { type: string } } }
+# (only those who may write can see a draft)
+permissions: { contents: write }
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - run: |
+          if (!$env:TAG) { $env:TAG = gh release view --json tagName --jq .tagName; "TAG=$env:TAG" >> $env:GITHUB_ENV }
+          gh release download $env:TAG -p "tinydroid-$env:TAG*.zip"; tar -xf "tinydroid-$env:TAG.zip"
+          # (up to 0.11.1 the test apps were in the package itself)
+          if (Test-Path "tinydroid-$env:TAG-check.zip") { tar -xf "tinydroid-$env:TAG-check.zip" -C tinydroid-windows }
+      - name: what Windows Defender says about the files (it ends nothing here, one has to read it)
+        continue-on-error: true
+        run: |
+          $d = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe", "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          & $d -SignatureUpdate | Select-Object -Last 1
+          foreach ($f in Get-ChildItem tinydroid-*.zip, tinydroid-windows\*.exe) { "---- $($f.Name)"; & $d -Scan -ScanType 3 -File $f.FullName -DisableRemediation | Select-Object -Last 14 }
+          exit 0
+      - run: |
+          $p = Start-Process -PassThru -FilePath "tinydroid-windows\tinydroid-$env:TAG.exe" -ArgumentList '--check'; $null = $p.Handle
+          if (!$p.WaitForExit(600000)) { $p.Kill(); $p.WaitForExit(); 'It has not come to its end.' }
+          # (0.11.0 still calls its report pemeriksaan.txt)
+          Get-Content tinydroid-windows\storage\check.txt, tinydroid-windows\storage\pemeriksaan.txt -Encoding UTF8 -ErrorAction SilentlyContinue
+          exit $p.ExitCode
