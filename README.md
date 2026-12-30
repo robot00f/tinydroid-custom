@@ -24,9 +24,8 @@ This fork adds compatibility improvements in the Rust runtime (`core/src/`) for 
 
 ### Download & Full HD (1080p) usage on Windows
 
-1. Download **`tinydroid-v0.11.5-custom.exe`** from this repository's [Releases](https://github.com/robot00f/tinydroid-custom/releases).
-2. Place it inside an extracted official Tinydroid `v0.11.5` Windows folder (next to `image/`), obtained from [upstream Releases](https://github.com/zhinea/tinydroid/releases).
-3. Run it directly, or launch in Full HD (1080p) with GPU acceleration:
+1. Download **`tinydroid-v0.11.5-custom-windows.zip`** from [Releases](https://github.com/robot00f/tinydroid-custom/releases) and extract it (or download only `tinydroid-v0.11.5-custom.exe` if you already have the `image/` folder from v0.11.5).
+2. Run `tinydroid-v0.11.5-custom.exe` directly, or launch in Full HD (1080p) with GPU acceleration:
 
 ```bat
 tinydroid-v0.11.5-custom.exe --size 1080x1920 --dpi 320 --gl gpu --game
@@ -65,7 +64,7 @@ It is experimental. Most of the open-source apps we tried work, some do not: see
 
 Tinydroid is free for personal use and for developers who work alone, also for apps that they sell. Companies need a [paid license](#license).
 
-**Windows** (64-bit, Windows 10 1803 or newer): download `tinydroid-v0.11.5-custom.exe` from [this fork's Releases](https://github.com/robot00f/tinydroid-custom/releases) and place it next to the `image/` folder from the official `v0.11.5` Windows ZIP ([upstream Releases](https://github.com/zhinea/tinydroid/releases)), then run `tinydroid-v0.11.5-custom.exe` and drag an APK into the window. The program is not signed, so Windows may warn that the publisher is unknown, and Windows Defender may flag the download. [Why, and how to check](docs/usage.md#a-virus-warning).
+**Windows** (64-bit, Windows 10 1803 or newer): download `tinydroid-v0.11.5-custom-windows.zip` from [Releases](https://github.com/robot00f/tinydroid-custom/releases), unpack it, run `tinydroid-v0.11.5-custom.exe` and drag an APK into the window. The program is not signed, so Windows may warn that the publisher is unknown, and Windows Defender may flag the download. [Why, and how to check](docs/usage.md#a-virus-warning).
 
 **Linux** (x86-64): unpack the `.tar.xz` from the same place or [build it](docs/building.md), then
 
