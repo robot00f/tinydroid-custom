@@ -15,11 +15,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Cache Android tools & image
         id: cache-tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/tinydroid-tools
@@ -27,7 +27,7 @@ jobs:
           key: tinydroid-tools-${{ hashFiles('tools/dev/setup.sh', 'tools/mkimage.py') }}
 
       - name: Cache Cargo & target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -72,7 +72,7 @@ jobs:
           cp target/x86_64-pc-windows-gnu/release/tinydroid.exe target/tinydroid-v0.11.5-custom.exe
 
       - name: Upload Windows EXE artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tinydroid-windows-exe
           path: target/tinydroid-v0.11.5-custom.exe
